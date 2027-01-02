@@ -1,6 +1,5 @@
 package com.immersive.ensemble_sync.client;
 
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
@@ -75,9 +74,6 @@ public final class ClientActions {
             return;
         }
         Component message = Component.translatable(translationKey, args);
-        if (error) {
-            message = message.copy().withStyle(ChatFormatting.RED);
-        }
-        mc.player.displayClientMessage(message, true);
+        EnsembleHud.follow(mc, message.getString(), error);
     }
 }

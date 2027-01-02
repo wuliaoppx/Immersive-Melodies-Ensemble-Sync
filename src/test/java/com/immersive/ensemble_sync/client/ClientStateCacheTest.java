@@ -194,4 +194,21 @@ class ClientStateCacheTest {
         ResourceLocation id2 = ResourceLocation.fromNamespaceAndPath("test_ns", "song.mid.mid");
         assertEquals("Song.mid", ClientStateCache.melodyDisplayName(id2));
     }
+
+    @Test
+    void 上传者只从玩家曲目解析() {
+        assertEquals("alder", ClientStateCache.uploader(ResourceLocation.parse("player:alder/song")));
+        assertEquals("", ClientStateCache.uploader(ResourceLocation.parse("test:alder/song")));
+        assertEquals("", ClientStateCache.uploader(ResourceLocation.parse("player:song")));
+    }
+
+    @Test
+    void 缺少曲名时隐藏上传标识() {
+        String uuid = "0e2d8ff2-635e-4358-9467-ef09d611df07";
+        ResourceLocation id = ResourceLocation.parse("player:alder/" + uuid);
+        assertFalse(ClientStateCache.melodyDisplayName(id).contains(uuid));
+        assertFalse(ClientStateCache.melodyComponent(id, uuid).getString().contains(uuid));
+        assertFalse(ClientStateCache.displayText(uuid.replace("-", ""), "performer").contains("0e2d8ff2"));
+        assertEquals("林间小调", ClientStateCache.melodyComponent(id, "林间小调").getString());
+    }
 }

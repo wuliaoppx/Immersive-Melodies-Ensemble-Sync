@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 纯客户端状态扫描与展示辅助：
@@ -43,7 +44,6 @@ public final class ClientStateCache {
     private static final Method PROGRESS_GET_START_TIME = findProgressGetStartTime();
     /** 原版 MelodyProgressManager#progress，用于在 autoSynchronize 被关闭时补做已移除实体的清理。 */
     private static final Field PROGRESS_MAP = findProgressMap();
-    /** 原版 ClientMelodyManager#melodies，仅用于无副作用地读取已加载曲目的音轨数量。 */
     private static final Field CLIENT_MELODIES = findClientMelodies();
     /** 候选基准需连续保持该游戏刻数后才接管；仅每刻主扫描推进，界面快照不推进。 */
     private static final int LEADER_CACHE_TICKS = 5;
@@ -51,7 +51,7 @@ public final class ClientStateCache {
     /** 待接管候选的起始刻；候选变化时重置计数，避免轮换候选累计误接管。 */
     private static final Map<ResourceLocation, Long> LEADER_CANDIDATES = new HashMap<>();
     private static final Map<ResourceLocation, Integer> LEADER_STABLE_TICKS = new HashMap<>();
-    private static final Map<ResourceLocation, String> MELODY_NAME_CACHE = new HashMap<>();
+    private static final Pattern UUID_TEXT = Pattern.compile("(?i)[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}");
     private static boolean reflectionFailureLogged;
     private static int lastSyncedRange;
 
@@ -104,21 +104,20 @@ public final class ClientStateCache {
      * 直接读取已加载映射，不调用 {@code ClientMelodyManager.getMelody}，避免额外发送 MelodyRequest 网络包。
      */
     public static int loadedMelodyTrackCount(ResourceLocation melody) {
-        if (CLIENT_MELODIES == null) {
-            return -1;
-        }
+        Melody loaded = loadedMelody(melody);
+        return loaded == null || loaded.getTracks() == null ? -1 : loaded.getTracks().size();
+    }
+
+    private static Melody loadedMelody(ResourceLocation melody) {
+        if (CLIENT_MELODIES == null) return null;
         try {
-            Object raw = CLIENT_MELODIES.get(null);
-            if (raw instanceof Map<?, ?> map) {
-                Object loaded = map.get(melody);
-                if (loaded instanceof Melody loadedMelody && loadedMelody.getTracks() != null) {
-                    return loadedMelody.getTracks().size();
-                }
+            if (CLIENT_MELODIES.get(null) instanceof Map<?, ?> map && map.get(melody) instanceof Melody loaded) {
+                return loaded;
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             logReflectionFailureOnce("ClientMelodyManager#melodies#get", error);
         }
-        return -1;
+        return null;
     }
 
     /**
@@ -448,7 +447,7 @@ public final class ClientStateCache {
         ResourceLocation instrumentId = BuiltInRegistries.ITEM.getKey(stack.getItem());
         return new PlayerMusicState(
                 entity.getId(),
-                entity.getName().getString(),
+                displayText(entity.getName().getString(), "performer"),
                 instrumentId,
                 melody,
                 melodyDisplayName(melody),
@@ -504,40 +503,39 @@ public final class ClientStateCache {
         return base;
     }
 
-    public static String melodyDisplayName(ResourceLocation melody) {
-        String cached = MELODY_NAME_CACHE.get(melody);
-        if (cached != null) {
-            return cached;
+    static String displayText(String value, String fallbackKey) {
+        if (value == null || value.isBlank() || UUID_TEXT.matcher(value).find()) {
+            return Component.translatable("screen.immersive_melodies_ensemble_sync." + fallbackKey).getString();
         }
+        return value;
+    }
+
+    static String uploader(ResourceLocation melody) {
+        String path = melody.getPath();
+        int slash = path.indexOf('/');
+        if (!melody.getNamespace().equals("player") || slash <= 0) return "";
+        return displayText(path.substring(0, slash), "performer");
+    }
+
+    public static String melodyDisplayName(ResourceLocation melody) {
         Map<ResourceLocation, MelodyDescriptor> list = ClientMelodyManager.getMelodiesList();
         MelodyDescriptor descriptor = list == null ? null : list.get(melody);
-        String name;
-        if (descriptor != null && descriptor.getName() != null && !descriptor.getName().isBlank()) {
-            name = descriptor.getName();
-        } else {
-            String base = lastPathSegment(melody).replace('_', ' ');
-            StringBuilder out = new StringBuilder(base.length());
-            boolean capitalize = true;
-            for (int i = 0; i < base.length(); i++) {
-                char c = base.charAt(i);
-                if (Character.isWhitespace(c)) {
-                    capitalize = true;
-                    out.append(c);
-                } else if (capitalize) {
-                    out.append(Character.toUpperCase(c));
-                    capitalize = false;
-                } else {
-                    out.append(c);
-                }
-            }
-            name = out.toString();
-            // 未命中时不缓存推导结果，描述符补齐后自动生效；只有解析成功才缓存
-            return name;
+        String name = descriptor == null ? null : descriptor.getName();
+        if (name != null && !name.isBlank() && !UUID_TEXT.matcher(name).find()) return name;
+        Melody loaded = loadedMelody(melody);
+        if (loaded != null && loaded != Melody.DEFAULT && loaded.getName() != null && !loaded.getName().isBlank()) {
+            return displayText(loaded.getName(), "unknown_song");
         }
-        if (MELODY_NAME_CACHE.size() < 4096) {
-            MELODY_NAME_CACHE.put(melody, name);
+        String base = lastPathSegment(melody).replace('_', ' ');
+        if (UUID_TEXT.matcher(base).find()) return displayText(null, "unknown_song");
+        StringBuilder out = new StringBuilder(base.length());
+        boolean capitalize = true;
+        for (int index = 0; index < base.length(); index++) {
+            char letter = base.charAt(index);
+            out.append(capitalize ? Character.toUpperCase(letter) : letter);
+            capitalize = Character.isWhitespace(letter);
         }
-        return name;
+        return displayText(out.toString(), "unknown_song");
     }
 
     public static Component melodyName(PlayerMusicState state) {
@@ -549,7 +547,8 @@ public final class ClientStateCache {
         if (fallback == null || fallback.isBlank()) {
             fallback = nameKey;
         }
-        // 复用 Immersive Melodies 原版的曲目本地化键，未找到翻译时退回解析出的名称
+        fallback = displayText(fallback, "unknown_song");
+        if (UUID_TEXT.matcher(nameKey).find()) return Component.literal(fallback);
         return Component.translatableWithFallback("immersive_melodies.melodies." + nameKey, fallback);
     }
 

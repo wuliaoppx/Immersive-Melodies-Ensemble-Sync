@@ -24,7 +24,7 @@ public final class ClientConfig {
             .define("forceDisableAutoSync", true);
 
     public static final ModConfigSpec.BooleanValue ENSEMBLE_CHAT_NOTIFICATIONS = BUILDER
-            .comment("Whether to announce ensemble start, end, and members joining or leaving in chat. "
+            .comment("Whether to announce ensemble start, end, and members joining or leaving above the hotbar. "
                     + "When disabled, ensembles are still tracked silently and changes made while disabled are not replayed when re-enabled.")
             .define("ensembleChatNotifications", true);
 
